@@ -41,6 +41,9 @@ func main() {
 		&models.Inventory{},
 		&models.PreOccupyStock{},
 		&models.InventoryLog{},
+		&models.IdempotentRecord{},
+		&models.CompensationRecord{},
+		&models.InventoryCheckpoint{},
 	)
 	if err != nil {
 		logger.Fatal("数据库迁移失败", zap.Error(err))
