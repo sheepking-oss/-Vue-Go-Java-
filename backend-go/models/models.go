@@ -1,6 +1,7 @@
 package models
 
 import (
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -116,3 +117,94 @@ const (
 	WarehouseStatusActive   = 1
 	WarehouseStatusInactive = 0
 )
+
+type IdempotentRecord struct {
+	ID          uint           `json:"id" gorm:"primaryKey"`
+	Key         string         `json:"key" gorm:"uniqueIndex;type:varchar(100);not null"`
+	OrderNo     string         `json:"order_no" gorm:"index;type:varchar(50);not null"`
+	Operation   string         `json:"operation" gorm:"type:varchar(50);not null"`
+	Status      int8           `json:"status" gorm:"not null;default:0"`
+	ResultData  string         `json:"result_data" gorm:"type:TEXT"`
+	ErrorMessage string        `json:"error_message" gorm:"type:varchar(500)"`
+	RequestData string         `json:"request_data" gorm:"type:TEXT"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+	DeletedAt   gorm.DeletedAt `json:"deleted_at,omitempty" gorm:"index"`
+}
+
+func (IdempotentRecord) TableName() string {
+	return "idempotent_records"
+}
+
+const (
+	IdempotentStatusPending   = 0
+	IdempotentStatusSuccess   = 1
+	IdempotentStatusFailed    = 2
+	IdempotentStatusRollback  = 3
+)
+
+type CompensationRecord struct {
+	ID              uint           `json:"id" gorm:"primaryKey"`
+	TransactionID   string         `json:"transaction_id" gorm:"index;type:varchar(50);not null"`
+	OrderNo         string         `json:"order_no" gorm:"index;type:varchar(50);not null"`
+	StepName        string         `json:"step_name" gorm:"type:varchar(100);not null"`
+	StepOrder       int            `json:"step_order" gorm:"not null"`
+	OriginalData    string         `json:"original_data" gorm:"type:TEXT;not null"`
+	CompensationData string        `json:"compensation_data" gorm:"type:TEXT"`
+	Status          int8           `json:"status" gorm:"not null;default:0"`
+	ErrorMessage    string         `json:"error_message" gorm:"type:varchar(500)"`
+	ExecutedAt      *time.Time     `json:"executed_at"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+}
+
+func (CompensationRecord) TableName() string {
+	return "compensation_records"
+}
+
+const (
+	CompensationStatusPending    = 0
+	CompensationStatusExecuting  = 1
+	CompensationStatusSuccess    = 2
+	CompensationStatusFailed     = 3
+)
+
+type InventoryCheckpoint struct {
+	ID            uint           `json:"id" gorm:"primaryKey"`
+	InventoryID   uint           `json:"inventory_id" gorm:"index;not null"`
+	WarehouseID   uint           `json:"warehouse_id" gorm:"index;not null"`
+	SKUCode       string         `json:"sku_code" gorm:"index;type:varchar(50);not null"`
+	CheckpointNo  string         `json:"checkpoint_no" gorm:"uniqueIndex;type:varchar(50);not null"`
+	BeforeStock   int            `json:"before_stock" gorm:"not null"`
+	AfterStock    int            `json:"after_stock" gorm:"not null"`
+	BeforeReserved int           `json:"before_reserved" gorm:"not null"`
+	AfterReserved  int           `json:"after_reserved" gorm:"not null"`
+	OrderNo       string         `json:"order_no" gorm:"index;type:varchar(50)"`
+	Operation     string         `json:"operation" gorm:"type:varchar(50)"`
+	CanRecover    bool           `json:"can_recover" gorm:"not null;default:true"`
+	Recovered     bool           `json:"recovered" gorm:"not null;default:false"`
+	RecoveredAt   *time.Time     `json:"recovered_at"`
+	CreatedAt     time.Time      `json:"created_at"`
+}
+
+func (InventoryCheckpoint) TableName() string {
+	return "inventory_checkpoints"
+}
+
+type OperationType string
+
+const (
+	OperationPreOccupy  OperationType = "PRE_OCCUPY"
+	OperationDeduct     OperationType = "DEDUCT"
+	OperationRelease    OperationType = "RELEASE"
+	OperationTransfer   OperationType = "TRANSFER"
+	OperationAdjust     OperationType = "ADJUST"
+)
+
+func BuildIdempotentKey(orderNo string, operation OperationType) string {
+	return fmt.Sprintf("%s:%s", orderNo, operation)
+}
+
+func BuildIdempotentKeyWithItem(orderNo string, orderItemID uint, operation OperationType) string {
+	return fmt.Sprintf("%s:%d:%s", orderNo, orderItemID, operation)
+}

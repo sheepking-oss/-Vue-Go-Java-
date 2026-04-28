@@ -40,6 +40,9 @@ public class OrderService {
     private final InventoryServiceClient inventoryServiceClient;
     private final WarehouseServiceClient warehouseServiceClient;
     private final SagaService sagaService;
+    private final SagaCompensationService sagaCompensationService;
+    private final ParentChildOrderService parentChildOrderService;
+    private final OrderStatusAggregationService aggregationService;
     private final RabbitTemplate rabbitTemplate;
     private final ObjectMapper objectMapper;
 
@@ -151,10 +154,17 @@ public class OrderService {
 
     private void compensateOrderCreation(String sagaTransactionId) {
         log.info("执行订单创建补偿: {}", sagaTransactionId);
+        sagaCompensationService.initCompensationHandlers();
+        sagaCompensationService.executeCompensation(sagaTransactionId);
     }
 
     @Transactional
     public void updateOrderStatus(String orderNo, OrderStatus newStatus, String remark) {
+        parentChildOrderService.updateOrderStatusWithLinkage(orderNo, newStatus, remark);
+    }
+
+    @Transactional
+    public void updateOrderStatusDirect(String orderNo, OrderStatus newStatus, String remark) {
         Order order = orderRepository.findByOrderNo(orderNo)
             .orElseThrow(() -> new RuntimeException("订单不存在: " + orderNo));
 
@@ -400,5 +410,63 @@ public class OrderService {
         }
 
         return dto;
+    }
+
+    public List<OrderDTO> getChildOrders(String parentOrderNo) {
+        List<Order> children = parentChildOrderService.getChildOrders(parentOrderNo);
+        return children.stream().map(this::toDTO).toList();
+    }
+
+    public OrderStatusAggregationService.UnifiedAggregationResult getOrderAggregation(String orderNo) {
+        Order order = orderRepository.findByOrderNo(orderNo)
+            .orElseThrow(() -> new RuntimeException("订单不存在: " + orderNo));
+
+        if (order.getIsSplit() != null && order.getIsSplit() && order.getParentOrderNo() == null) {
+            List<Order> children = parentChildOrderService.getChildOrders(orderNo);
+            return aggregationService.unifiedAggregation(children);
+        }
+
+        List<Order> singleOrderList = new ArrayList<>();
+        singleOrderList.add(order);
+        return aggregationService.unifiedAggregation(singleOrderList);
+    }
+
+    public OrderDTO getParentOrder(String childOrderNo) {
+        Order parent = parentChildOrderService.getParentOrder(childOrderNo);
+        return parent != null ? toDTO(parent) : null;
+    }
+
+    @Transactional
+    public void cancelParentOrderWithCompensation(String parentOrderNo, String reason) {
+        parentChildOrderService.cancelParentWithRollback(parentOrderNo, reason);
+    }
+
+    public Map<String, Object> getSagaCompensationStatus(String transactionId) {
+        return sagaCompensationService.getCompensationStatus(transactionId);
+    }
+
+    public void refreshParentOrderStatus(String parentOrderNo) {
+        List<Order> children = parentChildOrderService.getChildOrders(parentOrderNo);
+        OrderStatusAggregationService.AggregationResult aggregation = 
+            aggregationService.aggregateChildStatuses(children);
+
+        Optional<Order> parentOpt = orderRepository.findByOrderNo(parentOrderNo);
+        if (parentOpt.isEmpty()) {
+            return;
+        }
+
+        Order parent = parentOpt.get();
+        OrderStatusAggregationService.UnifiedAggregationResult unifiedResult = 
+            aggregationService.unifiedAggregation(children);
+        
+        OrderStatus targetStatus = aggregationService.determineParentStatusFromAggregation(
+            unifiedResult, parent.getStatus()
+        );
+
+        if (targetStatus != null && !targetStatus.getCode().equals(parent.getStatus())) {
+            updateOrderStatusDirect(parentOrderNo, targetStatus, 
+                "子单状态聚合更新: " + aggregation.summary());
+            log.info("刷新父单状态: {} -> {}", parentOrderNo, targetStatus.getCode());
+        }
     }
 }
